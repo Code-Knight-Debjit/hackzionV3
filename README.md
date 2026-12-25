@@ -517,8 +517,12 @@ curl http://localhost:8004/attacks | python3 -m json.tool
 # Check detection service
 curl http://localhost:8001/health
 
-# View gateway risk store
-curl http://localhost/risk/store
+# View gateway risk store (internal only, so ask from inside the gateway container)
+docker compose exec gateway python -c "import httpx; print(httpx.get('http://localhost:8000/risk/store').text)"
+
+# Run the gateway tests
+pip install -r requirements.txt pytest
+python -m pytest tests
 ```
 
 ### Running the Monitor App
