@@ -69,3 +69,37 @@ def test_api_routes_reach_their_service(client, method, path, host):
 def test_health_is_answered_by_the_gateway(client, upstream):
     assert client.get("/health").json() == {"status": "ok", "service": "gateway"}
     assert upstream == []
+
+
+def test_faked_forwarded_ip_does_not_dodge_the_score(client):
+    client.post("/risk/escalate", json={"ip": "203.0.113.7"})
+    r = client.get("/", headers={"X-Forwarded-For": "198.51.100.1, 203.0.113.7"})
+    assert r.json() == {"host": "honeypot"}
+
+
+def test_faked_routing_headers_are_replaced(client, upstream):
+    client.get("/", headers={
+        **ATTACKER, "X-Client-IP": "198.51.100.1", "X-Risk-Score": "-1",
+        "X-Route-Decision": "faked",
+    })
+    sent = upstream[0].headers
+    assert sent.get_list("X-Client-IP") == ["203.0.113.7"]
+    assert sent.get_list("X-Risk-Score") == ["2"]
+    assert sent.get_list("X-Route-Decision") == ["real"]
+
+
+def test_block_passes_the_key_and_a_refusal_through(client, monkeypatch):
+    seen = []
+
+    def refuse(request):
+        seen.append(request.headers.get("X-API-Key"))
+        return httpx.Response(401, json={"detail": "no"})
+
+    monkeypatch.setattr(
+        router, "_client", httpx.AsyncClient(transport=httpx.MockTransport(refuse))
+    )
+    body = {"ip": "203.0.113.7"}
+    r = client.post("/api/action/block", json=body, headers={"X-API-Key": "k"})
+    assert (r.status_code, r.json()) == (401, {"detail": "no"})
+    client.post("/api/action/block", json=body)
+    assert seen == ["k", None]

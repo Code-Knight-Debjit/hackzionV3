@@ -60,7 +60,10 @@ services:
     ports: ["8003:8003"]
     volumes: [db_data:/data]
     networks: [hackzion_net]
-    environment: [PYTHONUNBUFFERED=1, DB_PATH=/data/hackzion.db]
+    environment:
+      - PYTHONUNBUFFERED=1
+      - DB_PATH=/data/hackzion.db
+      - BLOCK_API_KEY=${BLOCK_API_KEY:-}   # empty turns POST /api/action/block off
     restart: unless-stopped
 
   # ── AI Analyzer (LLM + MongoDB) ──────────────────────────────────

@@ -75,9 +75,15 @@ async def gw_alerts():
     return r.json()
 
 @routing_router.post("/api/action/block")
-async def gw_block(payload: dict):
-    r = await _client.post(f"{API_SERVICE_URL}/api/action/block", json=payload)
-    return r.json()
+async def gw_block(payload: dict, request: Request):
+    # The api service checks the caller's key, so pass on the key and the verdict.
+    key = request.headers.get("X-API-Key")
+    r = await _client.post(
+        f"{API_SERVICE_URL}/api/action/block",
+        json=payload,
+        headers={"X-API-Key": key} if key else None,
+    )
+    return JSONResponse(r.json(), status_code=r.status_code)
 
 @routing_router.get("/api/stats")
 async def gw_stats():
@@ -118,11 +124,15 @@ async def proxy_request(request: Request, path: str = ""):
     if request.url.query:
         url += f"?{request.url.query}"
 
-    # Forward original headers, add routing metadata
+    # Forward original headers, add routing metadata. Drop the client's own
+    # copies of the routing headers, or a faked one would be sent alongside ours.
     forward_headers = {
         key: value
         for key, value in request.headers.items()
-        if key.lower() not in ("host", "content-length")
+        if key.lower() not in (
+            "host", "content-length",
+            "x-route-decision", "x-risk-score", "x-client-ip",
+        )
     }
     forward_headers["X-Route-Decision"] = decision
     forward_headers["X-Risk-Score"]     = str(score)

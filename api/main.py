@@ -4,11 +4,12 @@ HackzionV3 API Service — public-facing API layer.
 Reads from SQLite. Proxies block actions to gateway.
 """
 
+import secrets
 import time
 import httpx
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -27,6 +28,9 @@ from database.db import (
 )
 
 GATEWAY_URL = "http://gateway:8000"
+
+# Key that callers must send as X-API-Key to block an IP.
+BLOCK_API_KEY = os.environ.get("BLOCK_API_KEY", "")
 
 
 @asynccontextmanager
@@ -95,12 +99,21 @@ class BlockRequest(BaseModel):
     reason: str = "manual_block"
 
 
-@app.post("/api/action/block")
+async def require_block_key(x_api_key: str = Header(default="")):
+    """Reject the request unless it carries BLOCK_API_KEY."""
+    if not BLOCK_API_KEY:
+        raise HTTPException(status_code=503, detail="Blocking is off: BLOCK_API_KEY is not set")
+    if not secrets.compare_digest(x_api_key.encode(), BLOCK_API_KEY.encode()):
+        raise HTTPException(status_code=401, detail="Missing or wrong X-API-Key")
+
+
+@app.post("/api/action/block", dependencies=[Depends(require_block_key)])
 async def action_block(req: BlockRequest):
     """
     Block an IP:
     1. Persist to blocked_ips table in DB
-    2. Escalate risk score in gateway (force honeypot routing permanently)
+    2. Raise its risk score in the gateway by 100, which routes it to the
+       honeypot until the score decays
     """
     # DB block
     await block_ip(req.ip, req.reason)
