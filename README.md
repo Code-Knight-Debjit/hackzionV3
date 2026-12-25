@@ -568,4 +568,10 @@ CyberGuard is built on three core principles:
 
 ---
 
+## 📄 License
+
+Released under the [MIT License](LICENSE).
+
+---
+
 *Built with Python, FastAPI, React Native, Ollama, MongoDB, Docker, and a lot of security thinking by [Code-Knight-Debjit](https://github.com/Code-Knight-Debjit).*
