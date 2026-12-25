@@ -13,9 +13,10 @@ class RiskMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request: Request, call_next):
-        # Respect X-Forwarded-For set by Nginx
-        forwarded_for = request.headers.get("X-Forwarded-For", "")
-        ip = forwarded_for.split(",")[0].strip() if forwarded_for else (
+        # Only the last X-Forwarded-For entry is trusted: our Nginx writes it.
+        # Anything before it comes from the client, who can put any IP there.
+        forwarded_for = ",".join(request.headers.getlist("X-Forwarded-For"))
+        ip = forwarded_for.rsplit(",", 1)[-1].strip() or (
             request.client.host if request.client else "unknown"
         )
 

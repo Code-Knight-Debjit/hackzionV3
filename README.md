@@ -65,7 +65,7 @@ Internet
                                                                         │
                                                                         ▼
                                                                    [detection]    ← Analyzes the captured request.
-                                                                        │           ML model + MITRE mapper + behavior.
+                                                                        │           Rules + MITRE mapper + behavior.
                                                                         ▼
                                                                    [response]     ← Decides what action to take.
                                                                         │           Escalate IP? Alert? Block?
@@ -92,13 +92,13 @@ Internet
 │  ┌──────────┐    ┌──────────┐    ┌──────────┐    ┌──────────────────┐  │
 │  │  proxy   │───►│ gateway  │───►│ backend  │    │    honeypot      │  │
 │  │ (Nginx)  │    │ :8000    │    │  :9000   │    │     :9001        │  │
-│  │  :80     │    │ FastAPI  │    │ FastAPI  │    │  FastAPI + LLM   │  │
+│  │  :80     │    │ FastAPI  │    │ FastAPI  │    │FastAPI+templates │  │
 │  └──────────┘    └──────────┘    └──────────┘    └────────┬─────────┘  │
 │                       │                                    │            │
 │                       │                          ┌─────────▼─────────┐  │
 │                       │                          │    detection      │  │
 │                       │                          │     :8001         │  │
-│                       │                          │  ML + MITRE map   │  │
+│                       │                          │ Rules + MITRE map │  │
 │                       │                          └─────────┬─────────┘  │
 │                       │                                    │            │
 │                       │                          ┌─────────▼─────────┐  │
@@ -136,14 +136,14 @@ Internet
 
 ### 🚪 `proxy/` — The Front Door
 
-**What it is:** An Nginx reverse proxy that sits at port 80, the only publicly exposed port.
+**What it is:** An Nginx reverse proxy that sits at port 80, the entry point for web traffic.
 
 **Why it matters:** In any serious production or research deployment, you never expose internal services directly to the internet. The proxy acts as the single entry point, handing all traffic off to the `gateway` service internally. This means:
 - External attackers never know how many services are running behind it.
 - SSL termination can be added here without touching any application code.
 - Rate limiting and basic DDoS protection can be configured at this layer.
 
-**How it connects:** `proxy → gateway`. The proxy blindly forwards every request to the gateway on the internal Docker network.
+**How it connects:** `proxy → gateway`. The proxy forwards requests to the gateway on the internal Docker network, except `/risk/` and `/api/action/`, which it answers with a 404. It replaces any `X-Forwarded-For` header the client sent with the address the client connected from, so an attacker cannot fake their IP to dodge their score. If you put a CDN or load balancer in front, configure Nginx's `real_ip` module for it, or every visitor will share its IP.
 
 ---
 
@@ -160,7 +160,7 @@ Internet
 2. If the score is below the threshold → marked as `"real"` → forwarded to `backend`.
 3. If the score meets or exceeds the threshold → marked as `"honeypot"` → forwarded to the honeypot.
 4. A third state `"monitor"` sends traffic to the real backend but flags it for extra observation.
-5. When traffic is routed to the honeypot, the gateway simultaneously fires a side-call to `detection` and `response` to analyze and act on the attack.
+5. Scores fade by 0.5 for every second an IP is idle, so an attacker who stops for long enough is routed to the real backend again. Scores are kept in memory and reset when the gateway restarts.
 
 **Why it matters:** This is what makes the system "deceptive." The attacker never receives an error or a block — they get a convincing fake response that keeps them engaged while the system studies them.
 
@@ -172,7 +172,6 @@ Internet
 **How it connects:**
 - Receives from: `proxy`
 - Sends to: `backend` (legit traffic), `honeypot` (attacker traffic)
-- Also calls: `detection` and `response` for honeypot-routed requests
 - Exposes `/api/attacks`, `/api/alerts`, `/api/stats` as proxy passthrough endpoints for `monitorapp`
 
 ---
@@ -196,7 +195,7 @@ Internet
 **Key files:**
 - `main.py` — The honeypot's FastAPI app. Accepts all HTTP methods across all paths.
 - `fake_vuln_handler.py` — Returns convincing fake vulnerability responses. When an attacker tries a SQL injection, this returns a fake database error. When they try path traversal, it pretends the file was found. The goal is to keep them engaged.
-- `ai_engine.py` — A local AI engine that can generate dynamic, contextually appropriate fake responses.
+- `ai_engine.py` — Picks a fake shell response from a fixed set of templates by matching the command the attacker sent. Despite its name, it does not use an LLM.
 - `ai_handler.py` — Bridges the honeypot to the `ai_analyzer` service. After every trapped request, it calls `ai_analyzer/analyze/async` to trigger the full AI pipeline in the background.
 
 **Why it matters:** A honeypot is only valuable if it's convincing. Real attackers use automated scanners and manual probing. If the honeypot immediately returns errors or inconsistent responses, they move on. `fake_vuln_handler.py` ensures that the bait is believable enough to keep them probing — giving the system more data to study.
@@ -208,7 +207,7 @@ Internet
 
 **How it connects:**
 - Receives from: `gateway` (attacker traffic)
-- Calls: `ai_analyzer` (to log and analyze every attack)
+- Calls: `detection`, then `response` with its result, then `ai_analyzer` (to log and analyze every attack)
 
 ---
 
@@ -218,15 +217,15 @@ Internet
 
 **Key files:**
 - `main.py` — Entry point. Accepts POST `/analyze` with attack event payloads.
-- `ml_model.py` — A machine learning model that classifies the attack type based on request features.
+- `ml_model.py` — Classifies the attack type with a fixed list of keyword and scenario rules. It is a placeholder for a trained machine learning model, which the project does not include yet.
 - `behavior_analyzer.py` — Analyzes the behavioral pattern of the attacker: Is this automated scanning? Manual probing? Tool-based exploitation (e.g., sqlmap, nikto)?
 - `mitre_mapper.py` — Maps the detected attack pattern to a MITRE ATT&CK technique ID and tactic (e.g., T1190 — Exploit Public-Facing Application).
 
 **Why it matters:** Raw HTTP logs are not actionable intelligence. `detection` transforms a raw request into structured threat data with attack type, behavior profile, and a MITRE technique ID. This enrichment is what makes the data stored in MongoDB actually useful for security analysis rather than just being a pile of logs.
 
 **How it connects:**
-- Receives from: `gateway` (called after every honeypot-routed request)
-- Sends to: `response` (the analysis result is passed downstream for action)
+- Receives from: `honeypot` (called after every trapped request)
+- Returns its analysis to `honeypot`, which passes it to `response` for action
 
 ---
 
@@ -235,14 +234,14 @@ Internet
 **What it is:** A FastAPI microservice on port 8002 that receives `detection` analysis results and decides what action to take.
 
 **Why it matters:** Detecting a threat is only half the work — the system must also *respond*. The response engine:
-- Decides whether to escalate an IP (increase its risk score permanently, locking it to honeypot routing forever)
+- Decides whether to escalate an IP (add 30 to its risk score, which routes it to the honeypot until the score fades below 15)
 - Can call back to `gateway`'s `/risk/escalate` endpoint to force-flag an IP
 - Can trigger alerts to external systems (configured via `ALERT_API_URL` and `ALERT_API_KEY` environment variables)
 - Logs its decisions to SQLite via the shared `db_data` volume
 
 **How it connects:**
-- Receives from: `detection` (analysis results)
-- Calls: `gateway /risk/escalate` (to permanently escalate dangerous IPs)
+- Receives from: `honeypot` (the analysis results from `detection`)
+- Calls: `gateway /risk/escalate` (to escalate dangerous IPs)
 - Shares: `db_data` volume with `detection`, `api`, and `honeypot` for SQLite access
 
 ---
@@ -302,10 +301,10 @@ Optional: alert fired to external webhook
 - `GET /api/attacks` — All attack sessions
 - `GET /api/attacks/{session_id}` — Single session detail
 - `GET /api/alerts` — Generated alerts
-- `POST /api/action/block` — Manually block an IP
+- `POST /api/action/block` — Manually block an IP: records it and adds 100 to its risk score, which routes it to the honeypot until the score fades. Needs a key, see [Blocking an IP](#blocking-an-ip)
 - `GET /api/stats` — Aggregate statistics
 
-**Why it matters:** Rather than letting `monitorapp` directly call `ai_analyzer` or the SQLite database, the `api` service provides a stable, versioned, access-controlled interface. This separation means the storage layer can change (e.g., switching databases) without breaking the mobile app.
+**Why it matters:** Rather than letting `monitorapp` directly call `ai_analyzer` or the SQLite database, the `api` service provides a stable interface. Only blocking an IP needs a key; the read endpoints are open to anyone who can reach port 8003. This separation means the storage layer can change (e.g., switching databases) without breaking the mobile app.
 
 **How it connects:**
 - Reads from: `db_data` SQLite volume
@@ -401,10 +400,10 @@ proxy
       → ai_handler.py fires async call to ai_analyzer
         → ai_analyzer runs LLM + CVSS + threat_intel + profiler
           → MongoDB stores full enriched attack record
-    → gateway simultaneously calls detection
-      → detection runs ML model + MITRE mapper + behavior analyzer
-        → detection result passed to response
-          → response decides: escalate IP score in gateway
+      → ai_handler.py also calls detection
+        → detection runs rules + MITRE mapper + behavior analyzer
+          → ai_handler.py passes the detection result to response
+            → response decides: escalate IP score in gateway
 ```
 
 Meanwhile:
@@ -421,10 +420,10 @@ monitorapp polls gateway /api/attacks/live
 | Folder | Depends On | Depended On By |
 |---|---|---|
 | `proxy` | `gateway` | External traffic |
-| `gateway` | `backend`, `honeypot`, `detection`, `response`, `ai_analyzer` | `proxy`, `monitorapp` |
-| `honeypot` | `ai_analyzer` | `gateway` |
-| `detection` | `database` (SQLite) | `gateway`, `response` |
-| `response` | `database` (SQLite), `gateway` (escalate endpoint) | `detection` |
+| `gateway` | `backend`, `honeypot`, `api`, `ai_analyzer` | `proxy`, `monitorapp` |
+| `honeypot` | `detection`, `response`, `ai_analyzer` | `gateway` |
+| `detection` | `database` (SQLite) | `honeypot` |
+| `response` | `database` (SQLite), `gateway` (escalate endpoint) | `honeypot` |
 | `ai_analyzer` | `Ollama` (LLM), `MongoDB` | `honeypot`, `gateway`, `monitorapp` |
 | `api` | `database` (SQLite) | `gateway`, `monitorapp` |
 | `monitorapp` | `gateway /api/*` | End user / researcher |
@@ -521,8 +520,23 @@ curl http://localhost:8001/health
 docker compose exec gateway python -c "import httpx; print(httpx.get('http://localhost:8000/risk/store').text)"
 
 # Run the gateway tests
-pip install -r requirements.txt pytest
+pip install -r requirements.txt pytest aiosqlite
 python -m pytest tests
+```
+
+### Blocking an IP
+
+`POST /api/action/block` needs a key that you choose. Until you set one, the endpoint refuses every request.
+
+```bash
+# Set the key, then start (or restart) the services from the same shell
+export BLOCK_API_KEY=$(openssl rand -hex 32)
+docker compose up --build -d
+
+# Send the key with each request
+curl -X POST http://localhost:8003/api/action/block \
+  -H "X-API-Key: $BLOCK_API_KEY" -H "Content-Type: application/json" \
+  -d '{"ip": "203.0.113.7", "reason": "manual_block"}'
 ```
 
 ### Running the Monitor App

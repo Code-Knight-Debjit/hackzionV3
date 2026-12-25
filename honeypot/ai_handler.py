@@ -33,8 +33,9 @@ def _emit_event(event: dict):
 
 
 async def handle_honeypot_request(request: Request, path: str) -> Response:
-    ip    = request.headers.get("X-Forwarded-For", request.client.host if request.client else "unknown")
-    ip    = ip.split(",")[0].strip()
+    # The gateway sets X-Client-IP to the IP it scored. Escalation must use the
+    # same one, or it would raise the score of an IP the attacker made up.
+    ip    = request.headers.get("X-Client-IP") or (request.client.host if request.client else "unknown")
     score = request.headers.get("X-Risk-Score", "0")
     body  = await request.body()
     query = str(request.url.query)
