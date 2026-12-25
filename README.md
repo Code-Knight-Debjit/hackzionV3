@@ -517,8 +517,12 @@ curl http://localhost:8004/attacks | python3 -m json.tool
 # Check detection service
 curl http://localhost:8001/health
 
-# View gateway risk store
-curl http://localhost/risk/store
+# View gateway risk store (internal only, so ask from inside the gateway container)
+docker compose exec gateway python -c "import httpx; print(httpx.get('http://localhost:8000/risk/store').text)"
+
+# Run the gateway tests
+pip install -r requirements.txt pytest
+python -m pytest tests
 ```
 
 ### Running the Monitor App
@@ -561,6 +565,12 @@ CyberGuard is built on three core principles:
 **Analysis over alerting** — Raw logs are noise. The system converts every attack into structured, scored, categorized intelligence before it ever reaches a human.
 
 **Observe, don't disrupt** — Real users are never affected. The risk engine is conservative with legitimate traffic, and all enforcement happens only in the isolated honeypot environment.
+
+---
+
+## 📄 License
+
+Released under the [MIT License](LICENSE).
 
 ---
 
